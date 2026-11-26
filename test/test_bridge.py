@@ -115,9 +115,13 @@ class LocalReplyTests(unittest.TestCase):
 
     def test_stub_commands(self):
         b = bridge()
-        for command in (b'M92', b'M211', b'M420', b'M420 S1', b'M500', b'M503 S0'):
+        for command in (b'M92', b'M500', b'M503 S0'):
             with self.subTest(command=command):
                 self.assertEqual((b'', b'ok\n'), b.from_tft(command + b'\n'))
+
+    def test_commands_with_macros_forwarded(self):
+        # M211, M420 and M851 are handled by tft_macros.cfg
+        self.assertEqual((b'M211 S0\nM420 S1\nM851\n', b''), bridge().from_tft(b'M211 S0\nM420 S1\nM851\n'))
 
     def test_stub_commands_configurable(self):
         self.assertEqual((b'M92\n', b''), bridge(stub_commands=['M500']).from_tft(b'M92\n'))

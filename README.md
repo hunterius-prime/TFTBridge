@@ -20,6 +20,10 @@ and answers the few Marlin queries that Klipper can't.
 - motors off the Marlin way: `M84 X Y E` and `M18 S0 X Y Z`, which the TFT sends after
   leveling and Z Align, keep Z powered, so the bed doesn't sink on its lead screws
 - BLTouch menu (`M280` → `BLTOUCH_DEBUG`)
+- Probe Offset screen (*P Offset*): measures the probe's Z offset with the paper test. See
+  [Probe offset](#probe-offset): the result is shown in the Klipper console, not applied.
+- Level Corner (`G30` → `PROBE`, answered the Marlin way with `Bed X: Y: Z:`)
+- bed mesh on/off (`M420 S0` → `BED_MESH_CLEAR`, `M420 S1` → load profile `default`)
 - printer capabilities reported to the TFT, so it shows the right menus
 - printing from Klipper's own file list with pause, resume and cancel
 - printing from the TFT's SD card or USB stick: usable, with limits (see [Limitations](#limitations))
@@ -50,7 +54,7 @@ Upgrading from version 1: see [Upgrading from version 1](#upgrading-from-version
 | `tft_bridge.py` | the bridge (Python 3 + pyserial, uses Klipper's virtualenv) |
 | `tft_bridge.conf.example` | all settings with their defaults; `install.sh` copies it to `tft_bridge.conf` |
 | `install.sh` | installs, updates or removes the `tft-bridge` systemd service |
-| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G34`, `M18`/`M84`, `M24`, `M25`, `M280`, `M524`) |
+| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G30`, `G34`, `M18`/`M84`, `M24`, `M25`, `M211`, `M280`, `M420`, `M524`, `M851`) |
 | `test/` | unit tests (`python3 -m unittest discover test`) |
 | `supplements/` | captured TFT traffic and a working TFT43 `config.ini`, for reference |
 
@@ -174,7 +178,7 @@ sudo systemctl restart tft-bridge
 | `klipper_socket` | `~/printer_data/comms/klippy.sock` | Klipper's API socket (`-a`) |
 | `wait` | `30` | seconds to wait for `klippy.serial` at start |
 | `trace` | `no` | log every byte in both directions |
-| `stub_commands` | `M92 M211 M420 M500 M503` | Marlin-only commands answered with a plain `ok` |
+| `stub_commands` | `M92 M500 M503` | Marlin-only commands answered with a plain `ok` |
 | `[printer] machine_type` | `3D Printer` | name shown on the TFT's info screen |
 | `extruder_count` | `1` | reported in `M115` |
 | `[capabilities]` | see the example | reported to the TFT as `Cap:<NAME>:<value>`; any Marlin capability can be added |
@@ -188,7 +192,7 @@ override the file; `--check` only prints the resulting settings.
 |---|---|---|
 | `M115` | `FIRMWARE_NAME:Klipper <version> …` plus the `Cap:` lines | Klipper's own reply has no capabilities, so the TFT would hide its probe and leveling menus and offer to save settings to an EEPROM Klipper doesn't have |
 | `M220`, `M221` (no value) | `FR:<speed>%` / `E0 Flow: <flow>%`, read from Klipper | Klipper treats a bare `M220`/`M221` as "reset to 100 %" |
-| `M92`, `M211`, `M420`, `M500`, `M503` | `ok` | Marlin-only; Klipper would log "Unknown command" each time the TFT sends them (on connect, after homing and leveling) |
+| `M92`, `M500`, `M503` | `ok` | Marlin-only; Klipper would log "Unknown command" each time the TFT sends them (on connect, after homing and leveling) |
 
 In the other direction, Klipper's replies go to the TFT unchanged, except for the words
 "Mesh Bed Leveling" (also "Auto …" / "Unified Bed Leveling"), which become "Bed mesh
@@ -199,6 +203,34 @@ Klipper's "Mesh Bed Leveling Complete" after a mesh would switch the TFT from it
 Everything else from the TFT goes to Klipper unchanged (line numbers and checksums too). `M220 S…` and
 `M221 S…` with a value still go to Klipper. If the API socket isn't reachable, the speed
 and flow queries get a plain `ok`, so the values are never reset.
+
+## Probe offset
+
+The TFT's *P Offset* screen is Marlin's probe offset wizard. With the macros in
+`tft_macros.cfg` it works like this:
+
+1. Switch it **ON**. The TFT homes, clears the bed mesh, probes the bed center (`G30`) and
+   puts the nozzle there at "probe offset + shim" height. *Shim* is the TFT's `level_z_pos`
+   setting (default 0.2 mm, the thickness of a sheet of paper).
+2. Jog the nozzle down with the arrows until the paper just drags. The large number is the
+   probe offset in Marlin's sign (negative), the value Klipper calls `z_offset` without the
+   minus sign.
+3. Switch it **OFF** (homes again).
+
+Klipper can't change `z_offset` while it runs, so every step is only shown in the Klipper
+console:
+
+```
+// TFT probe offset: z_offset 1.480 (configured 1.540, not changed)
+```
+
+The last line is the result. To use it, put it into `z_offset` of your `[bltouch]` or
+`[probe]` section and restart Klipper. Until then Klipper keeps the configured value, and
+the TFT shows that value again when it next connects or starts the wizard. The *Save* button
+does nothing (Klipper has no EEPROM).
+
+`G30` (also used by *Level Corner*) needs `[bltouch]` or `[probe]`, and `RESPOND` needs
+`[respond]`.
 
 ## Updating
 

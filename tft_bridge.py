@@ -12,7 +12,7 @@ the way the TFT expects:
   M220, M221        bare queries: current speed / flow factor, read through
                     Klipper's API socket (klippy.sock); Klipper itself would
                     reset them to 100 %
-  M92 M211 M420 M500 M503  Marlin-only settings queries, answered with a plain "ok"
+  M92 M500 M503  Marlin-only settings queries, answered with a plain "ok"
 
 Klipper's "Mesh Bed Leveling ..." messages are reworded, because the TFT would read them
 as "this printer uses manual mesh leveling" and drop its ABL menu.
@@ -34,7 +34,7 @@ import socket
 import sys
 import time
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "tft_bridge.conf")
@@ -48,7 +48,7 @@ DEFAULT_CAPABILITIES = {
     "AUTOREPORT_POS": "0",   # Klipper has no M154, the TFT polls M114
     "AUTOREPORT_TEMP": "0",  # Klipper has no M155, the TFT polls M105
 }
-DEFAULT_STUB_COMMANDS = "M92 M211 M420 M500 M503"
+DEFAULT_STUB_COMMANDS = "M92 M500 M503"
 
 BRIDGE_OPTIONS = {"tft_device", "tft_baud", "klipper_device", "klipper_socket",
                   "wait", "trace", "stub_commands"}
