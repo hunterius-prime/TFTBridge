@@ -4,3 +4,6 @@
 
 /.vs
 __pycache__/
+
+# local settings, created by install.sh from tft_bridge.conf.example
+tft_bridge.conf

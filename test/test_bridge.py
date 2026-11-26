@@ -1,327 +1,301 @@
 #
-# Unit tests for tftbridge.py, run without Klipper or serial hardware:
-#   python -m unittest discover test
+# Unit tests for tft_bridge.py, no Klipper, pyserial or TFT needed:
+#   python3 -m unittest discover test
+# The socket and pty tests run on Linux only (skipped elsewhere).
 #
 
+import json
 import os
-import queue
+import socket
 import sys
+import tempfile
 import threading
 import time
 import types
 import unittest
 from unittest import mock
 
-#
-# fake pyserial, each device is a pair of input queue (data the bridge reads) and output list
-#
-class FakeSerialException(Exception):
-    pass
-
-class FakePort:
-    devices = {}
-
-    def __init__(self, device, baud, timeout=None):
-        if device not in FakePort.devices:
-            raise FakeSerialException(f"no such device {device}")
-        self.timeout = timeout
-        self.closed = False
-        self.input, self.output = FakePort.devices[device]
-
-    def readline(self):
-        if self.closed:
-            raise FakeSerialException("port closed")
-        try:
-            return self.input.get(timeout=self.timeout)
-        except queue.Empty:
-            return b''
-
-    def write(self, data):
-        if self.closed:
-            raise FakeSerialException("port closed")
-        self.output.append(data)
-
-    def close(self):
-        self.closed = True
-
-fakeSerial = types.SimpleNamespace(Serial=FakePort, SerialException=FakeSerialException)
-
-try:
-    import serial  # noqa: F401
-except ImportError:
-    sys.modules['serial'] = fakeSerial
-
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-import tftbridge
+import tft_bridge
+from tft_bridge import Bridge, command_of, load_settings
 
-#
-# fake Klipper objects
-#
-class FakeConfig:
-    def __init__(self, printer, values):
-        self.printer = printer
-        self.values = values
-        self.accessed = set()
 
-    def get_printer(self):
-        return self.printer
+class FakeApi:
+    def __init__(self, version='v0.14.0-1', speed=1.0, flow=1.0):
+        self.version = version
+        self.status = {'gcode_move': {'speed_factor': speed, 'extrude_factor': flow}}
+        self.requests = 0
 
-    def _get(self, option, default, convert):
-        self.accessed.add(option)
-        if option in self.values:
-            return convert(self.values[option])
-        if default is None:
-            raise KeyError(f"option '{option}' is required")
-        return default
+    def software_version(self):
+        self.requests += 1
+        return self.version
 
-    def get(self, option, default=None):
-        return self._get(option, default, str)
+    def query_objects(self, objects):
+        self.requests += 1
+        return self.status
 
-    def getint(self, option, default=None, minval=None, maxval=None):
-        return self._get(option, default, int)
 
-    def getfloat(self, option, default=None, minval=None, maxval=None):
-        return self._get(option, default, float)
+def bridge(api=None, **settings):
+    s = load_settings()
+    for name, value in settings.items():
+        setattr(s, name, value)
+    return Bridge(s, api or FakeApi())
 
-class FakeGcodeMove:
-    def __init__(self):
-        self.speed_factor = 1.
-        self.extrude_factor = 1.
 
-    def get_status(self, eventtime=None):
-        return {'speed_factor': self.speed_factor, 'extrude_factor': self.extrude_factor}
+def write_config(text):
+    f = tempfile.NamedTemporaryFile('w', suffix='.conf', delete=False)
+    f.write(text)
+    f.close()
+    return f.name
 
-class FakePrinter:
-    def __init__(self):
-        self.handlers = {}
-        self.gcodeMove = FakeGcodeMove()
 
-    def get_reactor(self):
-        return types.SimpleNamespace(monotonic=time.monotonic)
+class CommandParsingTests(unittest.TestCase):
+    def test_plain(self):
+        self.assertEqual((b'M220', b''), command_of(b'M220'))
 
-    def register_event_handler(self, event, callback):
-        self.handlers[event] = callback
+    def test_case_whitespace_args(self):
+        self.assertEqual((b'M220', b'S110 D0'), command_of(b'  m220 S110 D0 \r'))
 
-    def lookup_object(self, name):
-        assert name == 'gcode_move'
-        return self.gcodeMove
+    def test_line_number_checksum_comment(self):
+        self.assertEqual((b'M115', b''), command_of(b'N12 M115*39'))
+        self.assertEqual((b'G28', b'X'), command_of(b'G28 X ; home'))
 
-    def send_event(self, event):
-        self.handlers[event]()
 
-#
-# wait until condition is true, threads need some time to forward data
-#
-def waitFor(condition, timeout=2.):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if condition():
-            return True
-        time.sleep(0.01)
-    return condition()
+class TftToKlipperTests(unittest.TestCase):
+    def test_commands_forwarded_with_lf(self):
+        self.assertEqual((b'G28 X\n', b''), bridge().from_tft(b'G28 X\r\n'))
 
-CONFIG = {
-    'tft_device': 'tft',
-    'klipper_device': 'klippy',
-    'tft_timeout': '0.05',
-    'klipper_timeout': '0.05',
-    'machine_extruder_count': '2',
-    'machine_zprobe': '1',
-    'machine_autolevel': '1',
-    'machine_autoreport_pos': '0',
-    'machine_autoreport_temp': '1',
-}
+    def test_partial_lines_joined(self):
+        b = bridge()
+        self.assertEqual((b'', b''), b.from_tft(b'G1 X10'))
+        self.assertEqual((b'G1 X10 Y20\n', b''), b.from_tft(b' Y20\n'))
 
-class TftBridgeTestCase(unittest.TestCase):
-    def setUp(self):
-        FakePort.devices = {}
-        patches = [
-            mock.patch.object(tftbridge, 'serial', fakeSerial),
-            mock.patch.object(tftbridge, 'RECONNECT_DELAY', 0.05),
-        ]
-        for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.printer = FakePrinter()
-        self.bridge = None
-
-    def tearDown(self):
-        if self.bridge is not None and self.bridge.threads:
-            self.printer.send_event('klippy:disconnect')
-
-    def addDevice(self, name):
-        FakePort.devices[name] = (queue.Queue(), [])
-        return FakePort.devices[name]
-
-    def createBridge(self, values=CONFIG):
-        self.config = FakeConfig(self.printer, dict(values))
-        self.bridge = tftbridge.TftBridge(self.config)
-        return self.bridge
-
-    #
-    # create bridge with both devices present and wait until it is connected
-    #
-    def startBridge(self):
-        self.tftInput, self.tftOutput = self.addDevice('tft')
-        self.klipperInput, self.klipperOutput = self.addDevice('klippy')
-        self.createBridge()
-        self.printer.send_event('klippy:ready')
-        self.assertTrue(waitFor(lambda: self.bridge.tftSerial is not None and self.bridge.klipperSerial is not None))
-
-    #
-    # send line from TFT and wait for expected number of writes back to TFT
-    #
-    def sendFromTft(self, line, expectedWrites=1):
-        self.tftInput.put(line)
-        self.assertTrue(waitFor(lambda: len(self.tftOutput) >= expectedWrites),
-                        f"no response to {line!r}, got {self.tftOutput!r}")
-        return b''.join(self.tftOutput)
-
-class ConfigTests(TftBridgeTestCase):
-    def test_all_options_are_read(self):
-        # Klipper refuses to start when a configured option is never read
-        self.createBridge()
-        self.assertEqual(set(CONFIG), self.config.accessed & set(CONFIG))
-
-    def test_defaults(self):
-        bridge = self.createBridge({'tft_device': 'tft', 'klipper_device': 'klippy'})
-        self.assertEqual(250000, bridge.tftBaud)
-        self.assertEqual(250000, bridge.klipperBaud)
-        self.assertEqual(tftbridge.DEFAULT_TIMEOUT, bridge.tftTimeout)
-        self.assertEqual(1, bridge.machine_extruder_count)
-        self.assertEqual(0, bridge.machine_zprobe)
-        self.assertEqual(0, bridge.machine_autoreport_temp)
-
-    def test_devices_are_required(self):
-        with self.assertRaises(KeyError):
-            self.createBridge({'tft_device': 'tft'})
-
-    def test_zero_timeout_uses_default(self):
-        # blocking reads would keep threads from noticing stop requests
-        self.addDevice('tft')
-        port = self.createBridge().openDevice('tft', 250000, 0)
-        self.assertEqual(tftbridge.DEFAULT_TIMEOUT, port.timeout)
-
-class CustomCommandTests(TftBridgeTestCase):
-    def setUp(self):
-        super().setUp()
-        self.startBridge()
-
-    def test_m115_reports_capabilities(self):
-        response = self.sendFromTft(b'M115\n')
-        self.assertIn(b'FIRMWARE_NAME:Klipper EXTRUDER_COUNT:2\n', response)
-        self.assertIn(b'Cap:Z_PROBE:1\n', response)
-        self.assertIn(b'Cap:AUTOLEVEL:1\n', response)
-        self.assertIn(b'Cap:AUTOREPORT_POS:0\n', response)
-        self.assertIn(b'Cap:AUTOREPORT_TEMP:1\n', response)
-        self.assertTrue(response.endswith(b'ok\n'))
-        self.assertEqual([], self.klipperOutput)
-
-    def test_command_matching_ignores_case_and_whitespace(self):
-        response = self.sendFromTft(b' m115 \r\n')
-        self.assertIn(b'FIRMWARE_NAME:Klipper', response)
-
-    def test_m220_query_answered_locally(self):
-        # bare M220 would reset Klipper speed factor to 100%
-        self.printer.gcodeMove.speed_factor = 1.25
-        self.assertEqual(b'FR:125%\nok\n', self.sendFromTft(b'M220\n'))
-        self.assertEqual([], self.klipperOutput)
-
-    def test_m221_query_answered_locally(self):
-        self.printer.gcodeMove.extrude_factor = 0.9
-        self.assertEqual(b'echo:E0 Flow: 90%\nok\n', self.sendFromTft(b'M221\n'))
-        self.assertEqual([], self.klipperOutput)
-
-    def test_m220_m221_with_value_forwarded(self):
-        self.tftInput.put(b'M220 S110\n')
-        self.tftInput.put(b'M221 S95\n')
-        self.assertTrue(waitFor(lambda: self.klipperOutput == [b'M220 S110\n', b'M221 S95\n']))
-        self.assertEqual([], self.tftOutput)
-
-    def test_unsupported_commands_answered_locally(self):
-        for command in (b'M92', b'M503', b'M500'):
-            with self.subTest(command=command):
-                self.tftOutput.clear()
-                response = self.sendFromTft(command + b'\n')
-                self.assertEqual(b'// Unknown command:"' + command + b'"\nok\n', response)
-        self.assertEqual([], self.klipperOutput)
-
-class ForwardingTests(TftBridgeTestCase):
-    def setUp(self):
-        super().setUp()
-        self.startBridge()
-
-    def test_tft_commands_forwarded_to_klipper(self):
-        self.tftInput.put(b'G28 X\r\n')
-        self.assertTrue(waitFor(lambda: self.klipperOutput == [b'G28 X\n']))
-
-    def test_partial_line_joined_before_forwarding(self):
-        self.tftInput.put(b'G1 X10')
-        time.sleep(0.1)  # longer than read timeout, first part comes back alone
-        self.tftInput.put(b' Y20\n')
-        self.assertTrue(waitFor(lambda: self.klipperOutput == [b'G1 X10 Y20\n']))
-
-    def test_partial_custom_command_still_matched(self):
-        self.tftInput.put(b'M2')
-        time.sleep(0.1)
-        response = self.sendFromTft(b'20\n')
-        self.assertTrue(response.startswith(b'FR:'))
+    def test_several_lines_in_one_read(self):
+        self.assertEqual((b'M105\nM114\n', b''), bridge().from_tft(b'M105\nM114\n'))
 
     def test_empty_lines_ignored(self):
-        self.tftInput.put(b'\n')
-        self.tftInput.put(b'M105\n')
-        self.assertTrue(waitFor(lambda: self.klipperOutput == [b'M105\n']))
+        self.assertEqual((b'M105\n', b''), bridge().from_tft(b'\n\r\nM105\n'))
 
-    def test_klipper_output_forwarded_to_tft(self):
-        self.klipperInput.put(b'ok B:60.0 /60.0 T0:200.0 /200.0\n')
-        self.assertTrue(waitFor(lambda: self.tftOutput == [b'ok B:60.0 /60.0 T0:200.0 /200.0\n']))
+    def test_endless_garbage_dropped(self):
+        b = bridge()
+        with mock.patch.object(tft_bridge, 'log'):
+            b.from_tft(b'x' * (tft_bridge.MAX_PARTIAL + 1))
+        self.assertEqual((b'M105\n', b''), b.from_tft(b'\nM105\n'))
 
-class ConnectionTests(TftBridgeTestCase):
-    def test_waits_for_missing_port_then_connects(self):
-        self.addDevice('klippy')
-        self.createBridge()
-        with self.assertLogs(level='WARNING') as logs:
-            self.printer.send_event('klippy:ready')
-            time.sleep(0.3)  # several reconnect attempts
-        self.assertIsNone(self.bridge.tftSerial)
-        self.assertEqual(1, len(logs.records), "open failure should be logged only once")
 
-        tftInput, tftOutput = self.addDevice('tft')
-        self.assertTrue(waitFor(lambda: self.bridge.tftSerial is not None))
-        tftInput.put(b'M115\n')
-        self.assertTrue(waitFor(lambda: tftOutput))
+class LocalReplyTests(unittest.TestCase):
+    def test_m115_reports_firmware_and_capabilities(self):
+        to_klipper, reply = bridge(machine_type='V-Core 3', extruder_count=2).from_tft(b'M115\n')
+        self.assertEqual(b'', to_klipper)
+        lines = reply.decode().splitlines()
+        self.assertTrue(lines[0].startswith('FIRMWARE_NAME:Klipper v0.14.0-1 SOURCE_CODE_URL:'))
+        self.assertIn('MACHINE_TYPE:V-Core 3 EXTRUDER_COUNT:2', lines[0])
+        for cap in ('Cap:EEPROM:0', 'Cap:AUTOLEVEL:1', 'Cap:Z_PROBE:1', 'Cap:AUTOREPORT_TEMP:0'):
+            self.assertIn(cap, lines)
+        self.assertEqual('ok', lines[-1])
 
-    def test_reopens_ports_after_error(self):
-        self.startBridge()
-        failedPort = self.bridge.tftSerial
-        with self.assertLogs(level='ERROR'):
-            failedPort.close()  # next read raises
-            self.assertTrue(waitFor(lambda: self.bridge.tftSerial not in (None, failedPort)))
-        self.sendFromTft(b'M115\n')
+    def test_m115_without_api(self):
+        _, reply = bridge(FakeApi(version=None)).from_tft(b'M115\n')
+        self.assertTrue(reply.startswith(b'FIRMWARE_NAME:Klipper SOURCE_CODE_URL:'))
 
-    def test_disconnect_stops_threads_and_closes_ports(self):
-        self.startBridge()
-        tftSerial, klipperSerial = self.bridge.tftSerial, self.bridge.klipperSerial
-        threads = list(self.bridge.threads)
-        self.assertTrue(all(thread.daemon for thread in threads))
+    def test_m220_m221_queries_answered_from_klipper(self):
+        b = bridge(FakeApi(speed=1.25, flow=0.9))
+        self.assertEqual((b'', b'FR:125%\nok\n'), b.from_tft(b'M220\n'))
+        self.assertEqual((b'', b'echo:E0 Flow: 90%\nok\n'), b.from_tft(b'M221\n'))
 
-        started = time.monotonic()
-        self.printer.send_event('klippy:disconnect')
-        self.assertLess(time.monotonic() - started, tftbridge.STOP_TIMEOUT)
-        self.assertFalse(any(thread.is_alive() for thread in threads))
-        self.assertTrue(tftSerial.closed and klipperSerial.closed)
-        self.assertIsNone(self.bridge.tftSerial)
-        self.assertIsNone(self.bridge.klipperSerial)
+    def test_m220_query_without_api_does_not_reset(self):
+        api = FakeApi()
+        api.status = None
+        self.assertEqual((b'', b'ok\n'), bridge(api).from_tft(b'M220\n'))
 
-    def test_restart_does_not_leave_competing_readers(self):
-        self.startBridge()
-        self.printer.send_event('klippy:disconnect')
-        # Klipper creates a new instance on restart
-        self.createBridge()
-        self.printer.send_event('klippy:ready')
-        self.assertTrue(waitFor(lambda: self.bridge.tftSerial is not None))
-        bridgeThreads = [t for t in threading.enumerate() if t.name != threading.main_thread().name]
-        self.assertEqual(2, len(bridgeThreads))
+    def test_m220_m221_with_value_forwarded(self):
+        api = FakeApi()
+        self.assertEqual((b'M220 S110\nM221 S95 D0\n', b''), bridge(api).from_tft(b'M220 S110\nM221 S95 D0\n'))
+        self.assertEqual(0, api.requests)
+
+    def test_stub_commands(self):
+        b = bridge()
+        for command in (b'M92', b'M211', b'M500', b'M503 S0'):
+            with self.subTest(command=command):
+                self.assertEqual((b'', b'ok\n'), b.from_tft(command + b'\n'))
+
+    def test_stub_commands_configurable(self):
+        self.assertEqual((b'M92\n', b''), bridge(stub_commands=['M500']).from_tft(b'M92\n'))
+
+    def test_reply_order_with_forwarded_commands(self):
+        self.assertEqual((b'M105\nM114\n', b'ok\n'), bridge().from_tft(b'M105\nM500\nM114\n'))
+
+
+class KlipperToTftTests(unittest.TestCase):
+    def test_whole_lines_passed(self):
+        self.assertEqual(b'ok T:20\nok\n', bridge().from_klipper(b'ok T:20\nok\n'))
+
+    def test_partial_line_held_back(self):
+        b = bridge()
+        self.assertEqual(b'ok\n', b.from_klipper(b'ok\nX:1 Y'))
+        self.assertEqual(b'X:1 Y:2\n', b.from_klipper(b':2\n'))
+
+    def test_long_line_without_lf_not_held_forever(self):
+        data = b'x' * tft_bridge.MAX_PARTIAL
+        self.assertEqual(data, bridge().from_klipper(data))
+
+
+class SettingsTests(unittest.TestCase):
+    def test_defaults(self):
+        s = load_settings()
+        self.assertEqual('/dev/ttyS1', s.tft_device)
+        self.assertEqual(250000, s.tft_baud)
+        self.assertFalse(s.trace)
+        self.assertEqual(os.path.expanduser('~/printer_data/comms/klippy.sock'), s.klipper_socket)
+        self.assertEqual('0', s.capabilities['EEPROM'])
+
+    def test_example_config_matches_defaults(self):
+        example = os.path.join(os.path.dirname(tft_bridge.__file__), 'tft_bridge.conf.example')
+        self.assertEqual(vars(load_settings()), vars(load_settings(example)))
+
+    def test_config_file_and_overrides(self):
+        path = write_config('[bridge]\ntft_device: /dev/ttyAMA0  # wired to GPIO\ntft_baud = 115200\n'
+                            'trace: yes\nstub_commands: m92 m503\n'
+                            '[printer]\nmachine_type: V-Core 3\n'
+                            '[capabilities]\nz_probe: 0\nBABYSTEPPING: 1\n')
+        self.addCleanup(os.unlink, path)
+        s = load_settings(path, {'tft_baud': 250000, 'tft_device': None})
+        self.assertEqual('/dev/ttyAMA0', s.tft_device)
+        self.assertEqual(250000, s.tft_baud)
+        self.assertTrue(s.trace)
+        self.assertEqual(['M92', 'M503'], s.stub_commands)
+        self.assertEqual('V-Core 3', s.machine_type)
+        self.assertEqual('0', s.capabilities['Z_PROBE'])
+        self.assertEqual('1', s.capabilities['BABYSTEPPING'])
+
+    def test_unknown_option_rejected(self):
+        path = write_config('[bridge]\ntft_devce: /dev/ttyS1\n')
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(ValueError, 'tft_devce'):
+            load_settings(path)
+
+    def test_unknown_section_rejected(self):
+        path = write_config('[tftbridge]\ntft_device: /dev/ttyS1\n')
+        self.addCleanup(os.unlink, path)
+        with self.assertRaisesRegex(ValueError, 'tftbridge'):
+            load_settings(path)
+
+    def test_missing_file(self):
+        with self.assertRaises(FileNotFoundError):
+            load_settings('/nonexistent/tft_bridge.conf')
+
+    def test_main_reports_config_error(self):
+        path = write_config('[bridge]\ntft_baud: fast\n')
+        self.addCleanup(os.unlink, path)
+        with mock.patch.object(tft_bridge, 'log'):
+            self.assertEqual(2, tft_bridge.main(['--config', path]))
+
+
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'), 'needs Unix sockets')
+class KlippyApiTests(unittest.TestCase):
+    def serve(self, reply):
+        """fake klippy.sock answering one request, returns (path, received requests)"""
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, 'klippy.sock')
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(path)
+        server.listen(1)
+        received = []
+
+        def handle():
+            conn, _ = server.accept()
+            with conn:
+                data = b''
+                while b'\x03' not in data:
+                    data += conn.recv(4096)
+                request = json.loads(data[:-1])
+                received.append(request)
+                conn.sendall(json.dumps(dict(reply, id=request['id'])).encode() + b'\x03')
+            server.close()
+        threading.Thread(target=handle, daemon=True).start()
+        return path, received
+
+    def test_query_objects(self):
+        path, received = self.serve({'result': {'eventtime': 1., 'status': {'gcode_move': {'speed_factor': 1.5}}}})
+        status = tft_bridge.KlippyApi(path).query_objects({'gcode_move': ['speed_factor']})
+        self.assertEqual({'gcode_move': {'speed_factor': 1.5}}, status)
+        self.assertEqual('objects/query', received[0]['method'])
+        self.assertEqual({'objects': {'gcode_move': ['speed_factor']}}, received[0]['params'])
+
+    def test_software_version(self):
+        path, _ = self.serve({'result': {'software_version': 'v0.14.0-1', 'state': 'ready'}})
+        self.assertEqual('v0.14.0-1', tft_bridge.KlippyApi(path).software_version())
+
+    def test_error_reply(self):
+        path, _ = self.serve({'error': {'message': 'Klipper not ready'}})
+        with mock.patch.object(tft_bridge, 'log') as log:
+            self.assertIsNone(tft_bridge.KlippyApi(path).software_version())
+        self.assertIn('Klipper not ready', log.call_args[0][0])
+
+    def test_missing_socket(self):
+        with mock.patch.object(tft_bridge, 'log'):
+            self.assertIsNone(tft_bridge.KlippyApi('/nonexistent/klippy.sock').query_objects({}))
+
+
+@unittest.skipUnless(hasattr(os, 'openpty'), 'needs ptys')
+class RunLoopTests(unittest.TestCase):
+    """run() with two ptys: one plays the TFT UART, one Klipper's klippy.serial"""
+
+    def setUp(self):
+        import tty
+        self.tft_master, tft_slave = os.openpty()
+        self.klipper_master, klipper_slave = os.openpty()
+        for fd in (self.tft_master, self.klipper_master):
+            tty.setraw(fd)
+        self.klipper_path = os.ttyname(klipper_slave)
+        tft_path = os.ttyname(tft_slave)
+
+        class FakeSerial:
+            def __init__(self, device, baud, timeout=None):
+                self.fd = os.open(tft_path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+
+            def fileno(self):
+                return self.fd
+        self.result = []
+        s = load_settings(None, {'klipper_device': self.klipper_path, 'wait': 1,
+                                 'klipper_socket': '/nonexistent/klippy.sock'})
+        for patch in (mock.patch.dict(sys.modules, {'serial': types.SimpleNamespace(Serial=FakeSerial)}),
+                      mock.patch.object(tft_bridge, 'log')):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.thread = threading.Thread(target=lambda: self.result.append(tft_bridge.run(s)), daemon=True)
+        self.thread.start()
+        time.sleep(0.3)
+        self.open_fds = {self.tft_master, self.klipper_master, tft_slave, klipper_slave}
+        self.addCleanup(self.close_all)
+
+    def close_all(self):
+        for fd in self.open_fds:
+            os.close(fd)
+        self.thread.join(2.)  # klippy.serial closed -> run() returns
+
+    def read(self, fd, expected, timeout=2.):
+        data = b''
+        end = time.monotonic() + timeout
+        while len(data) < len(expected) and time.monotonic() < end:
+            import select
+            if select.select([fd], [], [], 0.1)[0]:
+                data += os.read(fd, 4096)
+        return data
+
+    def test_traffic_both_ways_and_local_replies(self):
+        os.write(self.tft_master, b'M105\r\nM500\n')
+        self.assertEqual(b'M105\n', self.read(self.klipper_master, b'M105\n'))
+        self.assertEqual(b'ok\n', self.read(self.tft_master, b'ok\n'))
+        os.write(self.klipper_master, b'ok T:20.0 /0.0\n')
+        self.assertEqual(b'ok T:20.0 /0.0\n', self.read(self.tft_master, b'ok T:20.0 /0.0\n'))
+
+    def test_exits_when_klipper_closes(self):
+        os.close(self.klipper_master)
+        self.open_fds.discard(self.klipper_master)
+        self.thread.join(2.)
+        self.assertEqual([1], self.result)
+
 
 if __name__ == '__main__':
     unittest.main()

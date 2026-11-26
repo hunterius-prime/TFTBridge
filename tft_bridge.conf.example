@@ -1,0 +1,32 @@
+# tft-bridge settings. install.sh copies this file to tft_bridge.conf when that doesn't
+# exist yet; edit tft_bridge.conf, then: sudo systemctl restart tft-bridge
+# Everything is optional, the values shown are the defaults.
+
+[bridge]
+# serial port wired to the TFT, and its baud rate (must match the TFT's own setting)
+tft_device: /dev/ttyS1
+tft_baud: 250000
+# Klipper's G-code pty (klippy -I ...) and API socket (klippy -a ...)
+klipper_device: ~/printer_data/comms/klippy.serial
+klipper_socket: ~/printer_data/comms/klippy.sock
+# seconds to wait for klippy.serial at start
+wait: 30
+# log every byte in both directions (journalctl -u tft-bridge -f)
+trace: no
+# Marlin-only commands the bridge answers with a plain "ok" instead of sending them to Klipper
+stub_commands: M92 M211 M500 M503
+
+[printer]
+# shown on the TFT's info screen
+machine_type: 3D Printer
+extruder_count: 1
+
+[capabilities]
+# reported to the TFT in the M115 reply as Cap:<NAME>:<value>; they switch TFT menus on/off.
+# Any other Marlin capability can be added the same way.
+EEPROM: 0
+AUTOLEVEL: 1
+Z_PROBE: 1
+LEVELING_DATA: 1
+AUTOREPORT_POS: 0
+AUTOREPORT_TEMP: 0
