@@ -15,7 +15,10 @@ and answers the few Marlin queries that Klipper can't.
 
 - temperatures, movement, fans, homing: display and control
 - speed and flow percentage: display and adjustment
-- Z tilt (`G34`), auto bed leveling menu (`G29` → `BED_MESH_CALIBRATE`)
+- Z tilt (`G34`), auto bed leveling menu (`G29` → `BED_MESH_CALIBRATE`); both are under
+  *Move → Bed Leveling → ABL* (Z tilt = *Z Align*). *Move → Leveling* is manual corner leveling.
+- motors off the Marlin way: `M84 X Y E` and `M18 S0 X Y Z`, which the TFT sends after
+  leveling and Z Align, keep Z powered, so the bed doesn't sink on its lead screws
 - BLTouch menu (`M280` → `BLTOUCH_DEBUG`)
 - printer capabilities reported to the TFT, so it shows the right menus
 - printing from Klipper's own file list with pause, resume and cancel
@@ -47,7 +50,7 @@ Upgrading from version 1: see [Upgrading from version 1](#upgrading-from-version
 | `tft_bridge.py` | the bridge (Python 3 + pyserial, uses Klipper's virtualenv) |
 | `tft_bridge.conf.example` | all settings with their defaults; `install.sh` copies it to `tft_bridge.conf` |
 | `install.sh` | installs, updates or removes the `tft-bridge` systemd service |
-| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G34`, `M24`, `M25`, `M280`, `M524`) |
+| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G34`, `M18`/`M84`, `M24`, `M25`, `M280`, `M524`) |
 | `test/` | unit tests (`python3 -m unittest discover test`) |
 | `supplements/` | captured TFT traffic and a working TFT43 `config.ini`, for reference |
 
@@ -171,7 +174,7 @@ sudo systemctl restart tft-bridge
 | `klipper_socket` | `~/printer_data/comms/klippy.sock` | Klipper's API socket (`-a`) |
 | `wait` | `30` | seconds to wait for `klippy.serial` at start |
 | `trace` | `no` | log every byte in both directions |
-| `stub_commands` | `M92 M211 M500 M503` | Marlin-only commands answered with a plain `ok` |
+| `stub_commands` | `M92 M211 M420 M500 M503` | Marlin-only commands answered with a plain `ok` |
 | `[printer] machine_type` | `3D Printer` | name shown on the TFT's info screen |
 | `extruder_count` | `1` | reported in `M115` |
 | `[capabilities]` | see the example | reported to the TFT as `Cap:<NAME>:<value>`; any Marlin capability can be added |
@@ -185,7 +188,7 @@ override the file; `--check` only prints the resulting settings.
 |---|---|---|
 | `M115` | `FIRMWARE_NAME:Klipper <version> …` plus the `Cap:` lines | Klipper's own reply has no capabilities, so the TFT would hide its probe and leveling menus and offer to save settings to an EEPROM Klipper doesn't have |
 | `M220`, `M221` (no value) | `FR:<speed>%` / `E0 Flow: <flow>%`, read from Klipper | Klipper treats a bare `M220`/`M221` as "reset to 100 %" |
-| `M92`, `M211`, `M500`, `M503` | `ok` | Marlin-only; Klipper would log "Unknown command" every time the TFT connects |
+| `M92`, `M211`, `M420`, `M500`, `M503` | `ok` | Marlin-only; Klipper would log "Unknown command" each time the TFT sends them (on connect, after homing and leveling) |
 
 Everything else goes to Klipper unchanged (line numbers and checksums too). `M220 S…` and
 `M221 S…` with a value still go to Klipper. If the API socket isn't reachable, the speed

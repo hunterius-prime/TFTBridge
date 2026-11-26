@@ -14,7 +14,7 @@ wait: 30
 # log every byte in both directions (journalctl -u tft-bridge -f)
 trace: no
 # Marlin-only commands the bridge answers with a plain "ok" instead of sending them to Klipper
-stub_commands: M92 M211 M500 M503
+stub_commands: M92 M211 M420 M500 M503
 
 [printer]
 # shown on the TFT's info screen

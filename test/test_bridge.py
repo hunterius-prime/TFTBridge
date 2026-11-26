@@ -115,7 +115,7 @@ class LocalReplyTests(unittest.TestCase):
 
     def test_stub_commands(self):
         b = bridge()
-        for command in (b'M92', b'M211', b'M500', b'M503 S0'):
+        for command in (b'M92', b'M211', b'M420', b'M420 S1', b'M500', b'M503 S0'):
             with self.subTest(command=command):
                 self.assertEqual((b'', b'ok\n'), b.from_tft(command + b'\n'))
 
