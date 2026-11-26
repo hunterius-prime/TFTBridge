@@ -14,6 +14,9 @@ the way the TFT expects:
                     reset them to 100 %
   M92 M211 M420 M500 M503  Marlin-only settings queries, answered with a plain "ok"
 
+Klipper's "Mesh Bed Leveling ..." messages are reworded, because the TFT would read them
+as "this printer uses manual mesh leveling" and drop its ABL menu.
+
 pyserial is used for the TFT port because 250000 baud is not a standard POSIX
 rate: socat/stty cannot set it, pyserial uses the Linux termios2 (BOTHER) call.
 
@@ -31,7 +34,7 @@ import socket
 import sys
 import time
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "tft_bridge.conf")
@@ -52,6 +55,15 @@ BRIDGE_OPTIONS = {"tft_device", "tft_baud", "klipper_device", "klipper_socket",
 PRINTER_OPTIONS = {"machine_type", "extruder_count"}
 
 MAX_PARTIAL = 4096  # bytes kept while waiting for the end of a line
+
+# Klipper messages the TFT misreads. It looks for these words in every reply to detect the
+# leveling type, so Klipper's "Mesh Bed Leveling Complete" (end of BED_MESH_CALIBRATE)
+# would switch it from its ABL menu to manual mesh leveling until the next power-on.
+KLIPPER_REWRITES = (
+    (b"Mesh Bed Leveling", b"Bed mesh calibration"),
+    (b"Auto Bed Leveling", b"Bed mesh calibration"),
+    (b"Unified Bed Leveling", b"Bed mesh calibration"),
+)
 
 LINE_NUMBER = re.compile(rb"^N\d+\s*")
 CHECKSUM = re.compile(rb"\*\d+$")
@@ -209,6 +221,8 @@ class Bridge:
             end = len(self.klipper_buffer) - 1
         out = bytes(self.klipper_buffer[:end + 1])
         del self.klipper_buffer[:end + 1]
+        for old, new in KLIPPER_REWRITES:
+            out = out.replace(old, new)
         return out
 
     def local_reply(self, line):

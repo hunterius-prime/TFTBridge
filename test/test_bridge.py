@@ -135,6 +135,11 @@ class KlipperToTftTests(unittest.TestCase):
         self.assertEqual(b'ok\n', b.from_klipper(b'ok\nX:1 Y'))
         self.assertEqual(b'X:1 Y:2\n', b.from_klipper(b':2\n'))
 
+    def test_leveling_type_words_rewritten(self):
+        # the TFT would switch from ABL to MBL mode on "Mesh Bed Leveling"
+        self.assertEqual(b'// Bed mesh calibration Complete\nok\n',
+                         bridge().from_klipper(b'// Mesh Bed Leveling Complete\nok\n'))
+
     def test_long_line_without_lf_not_held_forever(self):
         data = b'x' * tft_bridge.MAX_PARTIAL
         self.assertEqual(data, bridge().from_klipper(data))

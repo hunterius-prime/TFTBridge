@@ -13,7 +13,8 @@ klipper_socket: ~/printer_data/comms/klippy.sock
 wait: 30
 # log every byte in both directions (journalctl -u tft-bridge -f)
 trace: no
-# Marlin-only commands the bridge answers with a plain "ok" instead of sending them to Klipper
+# Marlin-only commands the bridge answers with a plain "ok" instead of sending them to Klipper.
+# Single-extruder printer without a T0 macro: add T0 (the TFT selects the tool with it).
 stub_commands: M92 M211 M420 M500 M503
 
 [printer]

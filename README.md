@@ -190,7 +190,13 @@ override the file; `--check` only prints the resulting settings.
 | `M220`, `M221` (no value) | `FR:<speed>%` / `E0 Flow: <flow>%`, read from Klipper | Klipper treats a bare `M220`/`M221` as "reset to 100 %" |
 | `M92`, `M211`, `M420`, `M500`, `M503` | `ok` | Marlin-only; Klipper would log "Unknown command" each time the TFT sends them (on connect, after homing and leveling) |
 
-Everything else goes to Klipper unchanged (line numbers and checksums too). `M220 S…` and
+In the other direction, Klipper's replies go to the TFT unchanged, except for the words
+"Mesh Bed Leveling" (also "Auto …" / "Unified Bed Leveling"), which become "Bed mesh
+calibration". The TFT looks for these words in every reply to detect the leveling type:
+Klipper's "Mesh Bed Leveling Complete" after a mesh would switch the TFT from its ABL menu
+(with Z Align) to manual mesh leveling until its next power-on.
+
+Everything else from the TFT goes to Klipper unchanged (line numbers and checksums too). `M220 S…` and
 `M221 S…` with a value still go to Klipper. If the API socket isn't reachable, the speed
 and flow queries get a plain `ok`, so the values are never reset.
 
@@ -242,6 +248,8 @@ Then remove the `[include tft-bridge/tft_macros.cfg]` line.
 | "Permission denied" on the device | the device must belong to group `dialout` (the service adds this group itself) |
 | `klippy API … failed` in the log | Klipper isn't started with `-a …/klippy.sock`, or `klipper_socket` points elsewhere. Speed/flow then show the TFT's last value. |
 | TFT menus missing (probe, leveling) | the TFT reads the capabilities only at its first connection after power-on: power-cycle the TFT |
+| Bed Leveling screen titled "Mesh Bed Leveling" (MBL), no Z Align | the TFT saw "Mesh Bed Leveling" in a Klipper message before bridge 2.0.2: update, then power-cycle the TFT |
+| `Unknown command:"T0"` | single-extruder printer: add `T0` to `stub_commands` |
 | `Unknown command` messages in Klipper | the TFT sends Marlin codes Klipper lacks. Add a macro to `tft_macros.cfg` (an empty one is fine), or add the code to `stub_commands`. |
 
 To see the traffic, set `trace: yes` (or stop the service and run
