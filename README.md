@@ -54,7 +54,7 @@ Upgrading from version 1: see [Upgrading from version 1](#upgrading-from-version
 | `tft_bridge.py` | the bridge (Python 3 + pyserial, uses Klipper's virtualenv) |
 | `tft_bridge.conf.example` | all settings with their defaults; `install.sh` copies it to `tft_bridge.conf` |
 | `install.sh` | installs, updates or removes the `tft-bridge` systemd service |
-| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G30`, `G34`, `M18`/`M84`, `M24`, `M25`, `M211`, `M280`, `M420`, `M524`, `M851`) |
+| `tft_macros.cfg` | Klipper macros that translate TFT G-codes (`G29`, `G30`, `G34`, `M18`/`M84`, `M24`, `M25`, `M211`, `M280`, `M290`, `M420`, `M524`, `M851`) |
 | `test/` | unit tests (`python3 -m unittest discover test`) |
 | `supplements/` | captured TFT traffic and a working TFT43 `config.ini`, for reference |
 
@@ -231,6 +231,23 @@ does nothing (Klipper has no EEPROM).
 
 `G30` (also used by *Level Corner*) needs `[bltouch]` or `[probe]`, and `RESPOND` needs
 `[respond]`.
+
+## Babystep
+
+The TFT's *Babystep* screen (also on the print screen) sends `M290 Z<step>` for every tap.
+The `M290` macro turns that into `SET_GCODE_OFFSET Z_ADJUST=<step>`: the nozzle moves right
+away when Z is homed, and the console shows the total:
+
+```
+// TFT babystep: G-code Z offset -0.050
+```
+
+It's a G-code offset, so it isn't saved: a restart or a `SET_GCODE_OFFSET Z=0` in your start
+macro resets it, and the TFT's *Save* button does nothing. To keep it, set
+`z_offset = z_offset − babystep total` (babystep −0.05 with `z_offset: 1.54` gives 1.59) and
+restart Klipper. `Z_OFFSET_APPLY_PROBE` + `SAVE_CONFIG` does the same, but only when `z_offset`
+is in `printer.cfg` itself: Klipper refuses to `SAVE_CONFIG` a value that comes from an
+included file (Klippain keeps it in `overrides.cfg`).
 
 ## Updating
 
